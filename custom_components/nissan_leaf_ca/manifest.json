@@ -1,0 +1,12 @@
+{
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/0denko/nissan-leaf-ca",
+  "domain": "nissan_leaf_ca",
+  "integration_type": "device",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/0denko/nissan-leaf-ca/issues",
+  "name": "Nissan Leaf Canada",
+  "requirements": [],
+  "version": "0.3.0"
+}

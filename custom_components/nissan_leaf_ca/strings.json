@@ -1,0 +1,40 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "This vehicle is already configured."
+    },
+    "error": {
+      "cannot_connect": "Could not reach MyNISSAN. Try again later.",
+      "invalid_auth": "Sign-in failed. Check email and password.",
+      "no_vehicles": "No vehicles found on this account."
+    },
+    "step": {
+      "user": {
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        },
+        "description": "Sign in with your MyNISSAN Canada account. Read-only: this integration never wakes the car or sends commands.",
+        "title": "MyNISSAN Canada sign-in"
+      },
+      "vehicle": {
+        "data": {
+          "vin": "Vehicle"
+        },
+        "title": "Choose vehicle"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Poll cached data every (minutes)",
+          "wake_interval_hours": "Wake car for fresh status every (hours, 0 = never)"
+        },
+        "title": "Nissan Leaf Canada options",
+        "description": "Cached cloud data is polled on the first interval. The wake poller asks the car itself to report, at most once per wake interval (default 24h = once a day)."
+      }
+    }
+  }
+}

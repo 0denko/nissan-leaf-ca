@@ -1,0 +1,133 @@
+"""Sensors for the Nissan Leaf Canada integration."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTime
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
+from .coordinator import LeafData, NissanLeafCoordinator
+from .entity import NissanLeafEntity
+from .util import to_km
+
+
+@dataclass(frozen=True, kw_only=True)
+class LeafSensorDescription(SensorEntityDescription):
+    """Sensor description with a value extractor."""
+
+    value_fn: Callable[[LeafData], Any]
+
+
+def _battery(data: LeafData) -> Any:
+    return data.status.battery
+
+
+SENSORS: tuple[LeafSensorDescription, ...] = (
+    LeafSensorDescription(
+        key="battery_level",
+        name="Battery level",
+        device_class=SensorDeviceClass.BATTERY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: _battery(d).level if _battery(d) else None,
+    ),
+    LeafSensorDescription(
+        key="range",
+        name="Range",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: (
+            to_km(_battery(d).range_value, _battery(d).range_unit)
+            if _battery(d)
+            else None
+        ),
+    ),
+    LeafSensorDescription(
+        key="remaining_charge_time",
+        name="Remaining charge time",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        value_fn=lambda d: _battery(d).remaining_charge_time if _battery(d) else None,
+    ),
+    LeafSensorDescription(
+        key="charge_completion",
+        name="Charge completion estimate",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda d: (
+            _battery(d).estimate_charge_completion(datetime.now(timezone.utc))
+            if _battery(d)
+            else None
+        ),
+    ),
+    LeafSensorDescription(
+        key="odometer",
+        name="Odometer",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda d: to_km(d.status.odometer_value, d.status.odometer_unit),
+    ),
+    LeafSensorDescription(
+        key="last_communication",
+        name="Last communication",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda d: (
+            (d.location.last_updated_at if d.location else None)
+            or d.status.odometer_recorded_at
+        ),
+    ),
+    LeafSensorDescription(
+        key="active_warnings",
+        name="Active warnings",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda d: d.status.warning_count,
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    coordinator: NissanLeafCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities(LeafSensor(coordinator, desc) for desc in SENSORS)
+
+
+class LeafSensor(NissanLeafEntity, SensorEntity):
+    """One Leaf sensor."""
+
+    entity_description: LeafSensorDescription
+
+    def __init__(
+        self, coordinator: NissanLeafCoordinator, description: LeafSensorDescription
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> Any:
+        if self.coordinator.data is None:
+            return None
+        return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.key == "active_warnings" and self.coordinator.data:
+            messages = self.coordinator.data.status.warning_messages
+            return {"messages": list(messages)} if messages else None
+        return None
