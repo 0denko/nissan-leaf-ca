@@ -24,11 +24,16 @@ Per vehicle (device = the car):
 
 - `sensor.<car>_battery_level` (%)
 - `sensor.<car>_range` (km)
-- `sensor.<car>_remaining_charge_time` (min) and charge-completion estimate
-- `sensor.<car>_odometer` (km), `sensor.<car>_last_communication`,
-  `sensor.<car>_active_warnings`
-- `binary_sensor.<car>_charging`, `binary_sensor.<car>_plugged_in`,
-  `binary_sensor.<car>_unlocked`, `binary_sensor.<car>_door_open`
+- `sensor.<car>_remaining_charge_time` (min)
+- `binary_sensor.<car>_charging`, `binary_sensor.<car>_plugged_in`
+- Diagnostic (device page only, off the default dashboard):
+  charge-completion estimate (only set while charging),
+  `sensor.<car>_odometer` (km), `sensor.<car>_last_communication`,
+  `sensor.<car>_active_warnings`, `binary_sensor.<car>_unlocked`,
+  `binary_sensor.<car>_door_open` — odometer/door/lock are not served
+  by Nissan for 2018-2025 LEAF and would otherwise sit at Unknown
+- `binary_sensor.<car>_charger_connection` (diagnostic contact sensor for
+  Matter/Google Home bridges: Closed = plugged in, Open = unplugged)
 - `device_tracker.<car>_location` — last-reported GPS from Nissan cloud
   (can lag after parking; needs a package that includes location).
   Keep location out of Google Home/Matterbridge.

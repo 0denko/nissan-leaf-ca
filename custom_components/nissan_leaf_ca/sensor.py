@@ -14,7 +14,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfLength, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -36,6 +36,10 @@ def _battery(data: LeafData) -> Any:
 
 
 SENSORS: tuple[LeafSensorDescription, ...] = (
+    # Primary entities first. Diagnostic ones below (charge completion is
+    # only set while charging; odometer/warnings are not served for
+    # 2018-2025 LEAF) stay off the default dashboard but remain on the
+    # device page and usable in automations.
     LeafSensorDescription(
         key="battery_level",
         name="Battery level",
@@ -65,6 +69,7 @@ SENSORS: tuple[LeafSensorDescription, ...] = (
     ),
     LeafSensorDescription(
         key="charge_completion",
+        entity_category=EntityCategory.DIAGNOSTIC,
         name="Charge completion estimate",
         device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda d: (
@@ -75,6 +80,7 @@ SENSORS: tuple[LeafSensorDescription, ...] = (
     ),
     LeafSensorDescription(
         key="odometer",
+        entity_category=EntityCategory.DIAGNOSTIC,
         name="Odometer",
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
@@ -83,6 +89,7 @@ SENSORS: tuple[LeafSensorDescription, ...] = (
     ),
     LeafSensorDescription(
         key="last_communication",
+        entity_category=EntityCategory.DIAGNOSTIC,
         name="Last communication",
         device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda d: (
@@ -92,6 +99,7 @@ SENSORS: tuple[LeafSensorDescription, ...] = (
     ),
     LeafSensorDescription(
         key="active_warnings",
+        entity_category=EntityCategory.DIAGNOSTIC,
         name="Active warnings",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda d: d.status.warning_count,

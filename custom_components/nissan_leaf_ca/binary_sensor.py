@@ -12,6 +12,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -43,8 +44,26 @@ BINARY_SENSORS: tuple[LeafBinaryDescription, ...] = (
         value_fn=lambda d: _battery(d).is_plugged_in if _battery(d) else None,
     ),
     LeafBinaryDescription(
+        # Contact-sensor view of plugged_in for Matter/Google Home bridges,
+        # which cannot label a plug: on = Open = unplugged,
+        # off = Closed = plugged in.
+        key="charger_connection",
+        name="Charger connection",
+        device_class=BinarySensorDeviceClass.DOOR,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: (
+            None
+            if not _battery(d) or _battery(d).is_plugged_in is None
+            else not _battery(d).is_plugged_in
+        ),
+    ),
+    # Door/lock are diagnostic: Nissan does not serve them for
+    # 2018-2025 LEAF (permanently Unknown there), so they stay off the
+    # default dashboard; newer vehicles still get them on the device page.
+    LeafBinaryDescription(
         # HA lock device class: on = unlocked, off = locked.
         key="unlocked",
+        entity_category=EntityCategory.DIAGNOSTIC,
         name="Unlocked",
         device_class=BinarySensorDeviceClass.LOCK,
         value_fn=lambda d: (
@@ -55,6 +74,7 @@ BINARY_SENSORS: tuple[LeafBinaryDescription, ...] = (
     ),
     LeafBinaryDescription(
         key="door_open",
+        entity_category=EntityCategory.DIAGNOSTIC,
         name="Door open",
         device_class=BinarySensorDeviceClass.DOOR,
         value_fn=lambda d: d.status.doors.any_open if d.status.doors else None,
