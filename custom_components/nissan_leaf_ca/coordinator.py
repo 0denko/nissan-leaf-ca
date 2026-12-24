@@ -33,9 +33,11 @@ from .const import (
     DEFAULT_WAKE_INTERVAL_HOURS,
     DOMAIN,
     MANUAL_REFRESH_DEBOUNCE_MINUTES,
+    MANUAL_REFRESH_POLL_SECONDS,
+    MANUAL_REFRESH_TIMEOUT_SECONDS,
     MANUAL_WAKE_SETTLE_SECONDS,
 )
-from .util import manual_refresh_allowed
+from .util import battery_is_fresh, manual_refresh_allowed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +49,10 @@ class LeafData:
     vehicle: Any  # api.Vehicle
     status: Any  # api.VehicleStatus
     location: Any | None  # api.VehicleLocation | None
+    # Manual refresh outcome: "fresh" (car timestamp advanced),
+    # "stale" (timed out on old data), "ok" (GraphQL vehicle), None
+    # for scheduled polls.
+    manual_result: str | None = None
 
 
 class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
@@ -66,6 +72,7 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
         self.manual_refreshing = False
         self.last_manual_refresh_completed_at: datetime | None = None
         self.last_manual_refresh_ok: bool | None = None
+        self.last_manual_refresh_result: str | None = None
         self._manual_task: asyncio.Task | None = None
 
     def _make_client(self) -> Any:
@@ -140,12 +147,15 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
         except (UpdateFailed, ConfigEntryAuthFailed) as err:
             _LOGGER.warning("Manual refresh failed: %s", err)
             self.last_manual_refresh_ok = False
+            self.last_manual_refresh_result = "failed"
             return False
         else:
             self.async_set_updated_data(data)
-            self.last_manual_refresh_ok = True
-            _LOGGER.info("Manual refresh complete")
-            return True
+            result = data.manual_result or "ok"
+            self.last_manual_refresh_result = result
+            self.last_manual_refresh_ok = result in ("fresh", "ok")
+            _LOGGER.info("Manual refresh complete: %s", result)
+            return self.last_manual_refresh_ok
         finally:
             self.manual_refreshing = False
             self.last_manual_refresh_completed_at = datetime.now(timezone.utc)
@@ -240,9 +250,13 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             self.vin = self._vehicle.vin
 
         status = await self._client.async_get_vehicle_status(self.vin)
+        manual_result: str | None = None
         if status.battery is None or status.battery.level is None:
             # 2018-2025 LEAF: no battery in CCS GraphQL; Janus has it.
-            status = await self._async_merge_janus_battery(status, force=force)
+            if force:
+                status, manual_result = await self._async_manual_janus_refresh(status)
+            else:
+                status = await self._async_merge_janus_battery(status)
         elif force:
             # GraphQL vehicle: wake now, give the car a moment to
             # report, then re-poll cached status once.
@@ -250,7 +264,9 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             await asyncio.sleep(MANUAL_WAKE_SETTLE_SECONDS)
             status = await self._client.async_get_vehicle_status(self.vin)
             if status.battery is None or status.battery.level is None:
-                status = await self._async_merge_janus_battery(status, force=True)
+                status, manual_result = await self._async_manual_janus_refresh(status)
+            else:
+                manual_result = "ok"
         else:
             await self._async_maybe_wake()
 
@@ -262,30 +278,124 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             # keep working without it.
             _LOGGER.debug("Vehicle location unavailable: %s", err)
 
-        return LeafData(vehicle=self._vehicle, status=status, location=location)
+        return LeafData(
+            vehicle=self._vehicle,
+            status=status,
+            location=location,
+            manual_result=manual_result,
+        )
 
+    def _cached_janus_battery(self) -> Any:
+        from .api import battery_from_dict
 
-    async def _async_merge_janus_battery(
-        self, status: Any, force: bool = False
-    ) -> Any:
-        """Fill battery from Janus, rate-limited to the wake interval.
+        cached_raw = self.entry.data.get(CONF_JANUS_BATTERY)
+        if isinstance(cached_raw, dict):
+            return battery_from_dict(cached_raw)
+        return None
 
-        The Janus charging-status request appears to wake the car, so
-        it runs at most once per wake interval (default daily, 0 =
-        never); between fetches the last result is persisted in the
-        config entry and reused, including across HA restarts.
+    def _persist_janus_battery(self, battery: Any) -> None:
+        from .api import battery_to_dict
+
+        data = {
+            **self.entry.data,
+            CONF_JANUS_BATTERY: battery_to_dict(battery),
+            CONF_LAST_JANUS_AT: datetime.now(timezone.utc).isoformat(),
+        }
+        self.hass.config_entries.async_update_entry(self.entry, data=data)
+
+    async def _async_manual_janus_refresh(self, status: Any) -> tuple[Any, str]:
+        """Wake the car, then poll Janus until its timestamp advances.
+
+        A single Janus fetch can return the pre-wake cached record, so
+        freshness is judged by the car-report timestamp
+        (lastUpdatedDateAndTime), not by values changing. Refreshing
+        stays on for the whole wait; on timeout the latest data is
+        returned with result "stale" instead of pretending success.
         """
         from dataclasses import replace
 
-        from .api import battery_from_dict, battery_to_dict
+        started = datetime.now(timezone.utc)
+        cached = self._cached_janus_battery()
+        baseline = cached.recorded_at if cached is not None else None
+        if baseline is None:
+            # Pre-v0.3.6 cache has no car timestamp; the fetch time is
+            # an upper bound on the baseline, still safe to compare.
+            last_raw = self.entry.data.get(CONF_LAST_JANUS_AT)
+            if last_raw:
+                try:
+                    baseline = datetime.fromisoformat(str(last_raw))
+                except ValueError:
+                    baseline = None
+        _LOGGER.info(
+            "Manual refresh: waking car (battery baseline %s)", baseline
+        )
+        try:
+            await self._async_wake_now()
+        except Exception as err:  # Janus fetch below may still wake it
+            _LOGGER.warning("Manual refresh wake failed: %s", err)
 
-        cached_raw = self.entry.data.get(CONF_JANUS_BATTERY)
-        cached = battery_from_dict(cached_raw) if isinstance(cached_raw, dict) else None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MANUAL_REFRESH_TIMEOUT_SECONDS
+        latest = cached
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                battery = await self._client.async_get_janus_battery_status(self.vin)
+            except Exception as err:
+                _LOGGER.warning(
+                    "Manual refresh Janus attempt %s failed: %s", attempt, err
+                )
+                battery = None
+                if loop.time() >= deadline:
+                    if latest is None or latest.level is None:
+                        raise UpdateFailed(
+                            f"Manual refresh Janus fetch failed: {err}"
+                        ) from err
+                    return replace(status, battery=latest), "stale"
+            if battery is not None and battery.level is not None:
+                latest = battery
+                self._persist_janus_battery(battery)
+                _LOGGER.info(
+                    "Manual refresh attempt %s: battery %s%% recorded %s",
+                    attempt,
+                    battery.level,
+                    battery.recorded_at,
+                )
+                if battery_is_fresh(battery.recorded_at, baseline, started):
+                    return replace(status, battery=battery), "fresh"
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(MANUAL_REFRESH_POLL_SECONDS, remaining))
+        if latest is None or latest.level is None:
+            raise UpdateFailed("Manual refresh returned no battery data")
+        _LOGGER.warning(
+            "Manual refresh timed out after %ss; car timestamp did not "
+            "advance past %s (latest %s)",
+            MANUAL_REFRESH_TIMEOUT_SECONDS,
+            baseline,
+            latest.recorded_at,
+        )
+        return replace(status, battery=latest), "stale"
+
+    async def _async_merge_janus_battery(self, status: Any) -> Any:
+        """Fill battery from Janus, rate-limited to the wake interval.
+
+        Scheduled polls only; the manual Refresh button goes through
+        _async_manual_janus_refresh and bypasses this limit. The Janus
+        charging-status request appears to wake the car, so it runs at
+        most once per wake interval (default daily, 0 = never);
+        between fetches the last result is persisted in the config
+        entry and reused, including across HA restarts.
+        """
+        from dataclasses import replace
+
+        cached = self._cached_janus_battery()
         hours = self.entry.options.get(
             CONF_WAKE_INTERVAL_HOURS, DEFAULT_WAKE_INTERVAL_HOURS
         )
-        # Manual refresh bypasses the rate limit, even wake = never.
-        due = force or bool(hours)
+        due = bool(hours)
         if due:
             last_raw = self.entry.data.get(CONF_LAST_JANUS_AT)
             if last_raw:
@@ -301,22 +411,11 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             try:
                 battery = await self._client.async_get_janus_battery_status(self.vin)
             except Exception as err:  # Janus is best-effort; GraphQL data stands
-                if force:
-                    raise UpdateFailed(
-                        f"Manual refresh Janus fetch failed: {err}"
-                    ) from err
                 _LOGGER.warning("Janus battery fetch failed: %s", err)
                 battery = None
-            if force and (battery is None or battery.level is None):
-                raise UpdateFailed("Manual refresh returned no battery data")
             if battery is not None and battery.level is not None:
                 cached = battery
-                data = {
-                    **self.entry.data,
-                    CONF_JANUS_BATTERY: battery_to_dict(battery),
-                    CONF_LAST_JANUS_AT: datetime.now(timezone.utc).isoformat(),
-                }
-                self.hass.config_entries.async_update_entry(self.entry, data=data)
+                self._persist_janus_battery(battery)
         if cached is not None:
             return replace(status, battery=cached)
         return status

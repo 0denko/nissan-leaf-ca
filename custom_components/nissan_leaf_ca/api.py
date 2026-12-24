@@ -80,6 +80,8 @@ class BatteryStatus:
     remaining_charge_time: int | None  # minutes
     range_value: float | None
     range_unit: str | None
+    # When the car reported this reading (Janus lastUpdatedDateAndTime).
+    recorded_at: datetime | None = None
 
     def estimate_charge_completion(self, observed_at: datetime) -> datetime | None:
         if not self.is_charging or self.remaining_charge_time is None:
@@ -471,6 +473,10 @@ def _parse_janus_battery(payload: Mapping[str, Any]) -> BatteryStatus | None:
         remaining_charge_time=remaining,
         range_value=_as_float(records.get("cruisingRangeAcOff")),
         range_unit="km",
+        recorded_at=_as_datetime(
+            records.get("lastUpdatedDateAndTime")
+            or raw.get("lastUpdatedDateAndTime")
+        ),
     )
 
 
@@ -483,6 +489,9 @@ def battery_to_dict(battery: BatteryStatus) -> dict[str, Any]:
         "remaining_charge_time": battery.remaining_charge_time,
         "range_value": battery.range_value,
         "range_unit": battery.range_unit,
+        "recorded_at": (
+            battery.recorded_at.isoformat() if battery.recorded_at else None
+        ),
     }
 
 
@@ -494,6 +503,7 @@ def battery_from_dict(data: Mapping[str, Any]) -> BatteryStatus:
         remaining_charge_time=_as_int(data.get("remaining_charge_time")),
         range_value=_as_float(data.get("range_value")),
         range_unit=_as_str(data.get("range_unit")),
+        recorded_at=_as_datetime(data.get("recorded_at")),
     )
 
 

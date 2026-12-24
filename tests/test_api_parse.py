@@ -80,4 +80,8 @@ def test_parse_janus_battery():
     assert battery.range_value == 186.0
     assert battery.range_unit == "km"
     assert battery.remaining_charge_time == 510
+    assert battery.recorded_at.isoformat() == "2026-12-23T17:20:14+00:00"
+    from api import battery_from_dict, battery_to_dict
+
+    assert battery_from_dict(battery_to_dict(battery)).recorded_at == battery.recorded_at
     assert _parse_janus_battery({}) is None

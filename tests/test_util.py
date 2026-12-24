@@ -51,3 +51,16 @@ def test_manual_refresh_allowed():
     assert not manual_refresh_allowed(now - timedelta(minutes=4), now, debounce)
     assert manual_refresh_allowed(now - timedelta(minutes=5), now, debounce)
     assert manual_refresh_allowed(now - timedelta(hours=1), now, debounce)
+
+
+def test_battery_is_fresh():
+    from util import battery_is_fresh
+
+    start = datetime(2026, 12, 23, 23, 40, tzinfo=timezone.utc)
+    baseline = datetime(2026, 12, 23, 17, 20, tzinfo=timezone.utc)
+    assert battery_is_fresh(start, baseline, start)
+    assert not battery_is_fresh(baseline, baseline, start)
+    assert not battery_is_fresh(None, baseline, start)
+    # No baseline: must be around/after the press.
+    assert battery_is_fresh(start - timedelta(minutes=2), None, start)
+    assert not battery_is_fresh(baseline, None, start)

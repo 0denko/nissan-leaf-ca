@@ -33,5 +33,11 @@ MANUAL_REFRESH_DEBOUNCE_MINUTES = 5
 # GraphQL vehicles: seconds to wait after a manual wake before
 # re-polling cached status once for the fresh reading.
 MANUAL_WAKE_SETTLE_SECONDS = 20
+# Manual refresh (Janus vehicles): after triggering the wake, poll
+# Janus until the car-report timestamp advances past the pre-press
+# baseline, up to this long. Refreshing stays on the whole time;
+# on timeout the result is reported as stale, not ok.
+MANUAL_REFRESH_TIMEOUT_SECONDS = 300
+MANUAL_REFRESH_POLL_SECONDS = 20
 
 PLATFORMS = ["sensor", "binary_sensor", "device_tracker", "button"]

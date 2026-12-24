@@ -14,6 +14,24 @@ def manual_refresh_allowed(
     return last is None or now - last >= debounce
 
 
+def battery_is_fresh(
+    recorded_at: datetime | None,
+    baseline: datetime | None,
+    started_at: datetime,
+) -> bool:
+    """Return True if a battery reading is newer than the baseline.
+
+    ``baseline`` is the car-report timestamp known before the wake.
+    Without one, a reading counts as fresh only if the car reported
+    around/after the press (small slack for clock/report lag).
+    """
+    if recorded_at is None:
+        return False
+    if baseline is not None:
+        return recorded_at > baseline
+    return recorded_at >= started_at - timedelta(minutes=3)
+
+
 def to_km(value: float | int | None, unit: str | None) -> float | None:
     """Convert a Nissan distance reading to kilometres.
 

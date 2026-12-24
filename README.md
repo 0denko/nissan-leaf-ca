@@ -37,13 +37,17 @@ Per vehicle (device = the car):
 - `binary_sensor.<car>_charger_connection` (diagnostic contact sensor for
   Matter/Google Home bridges: Closed = plugged in, Open = unplugged)
 - `button.<car>_refresh` — wake the car now and fetch fresh battery
-  status, bypassing the wake interval (even 0 = never). Presses are
-  debounced to one attempt per 5 minutes, and the fetch can take tens
-  of seconds while the car reports. Waking uses the 12V battery, so
-  do not automate it aggressively.
-- `binary_sensor.<car>_refreshing` — on while a manual refresh runs.
+  status, bypassing the wake interval (even 0 = never). It polls
+  until the car's own report timestamp advances past the pre-press
+  reading (up to 5 minutes), so a cached Nissan record is not passed
+  off as fresh. Presses are debounced to one attempt per 5 minutes.
+  Waking uses the 12V battery, so do not automate it aggressively.
+- `binary_sensor.<car>_refreshing` — on while a manual refresh runs,
+  including while it waits for the car to report.
 - `sensor.<car>_last_manual_refresh` — when the last manual refresh
-  finished, with a `last_result` attribute (ok/failed).
+  finished, with a `last_result` attribute: `fresh` (car timestamp
+  advanced), `stale` (timed out on old data), `failed`, or `ok`
+  (GraphQL vehicles, where no car timestamp is available).
 - `device_tracker.<car>_location` — last-reported GPS from Nissan cloud
   (can lag after parking; needs a package that includes location).
   Keep location out of Google Home/Matterbridge.

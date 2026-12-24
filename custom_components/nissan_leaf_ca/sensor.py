@@ -92,9 +92,17 @@ SENSORS: tuple[LeafSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         name="Last communication",
         device_class=SensorDeviceClass.TIMESTAMP,
-        value_fn=lambda d: (
-            (d.location.last_updated_at if d.location else None)
-            or d.status.odometer_recorded_at
+        value_fn=lambda d: max(
+            (
+                t
+                for t in (
+                    d.location.last_updated_at if d.location else None,
+                    _battery(d).recorded_at if _battery(d) else None,
+                    d.status.odometer_recorded_at,
+                )
+                if t is not None
+            ),
+            default=None,
         ),
     ),
     LeafSensorDescription(
@@ -166,9 +174,7 @@ class LeafLastManualRefreshSensor(NissanLeafEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
             "refreshing": self.coordinator.manual_refreshing,
-            "last_result": (
-                None
-                if self.coordinator.last_manual_refresh_ok is None
-                else "ok" if self.coordinator.last_manual_refresh_ok else "failed"
-            ),
+            # fresh = car timestamp advanced, stale = timed out on
+            # old data, failed = fetch error, ok = GraphQL vehicle.
+            "last_result": self.coordinator.last_manual_refresh_result,
         }
