@@ -1,12 +1,14 @@
 """Data update coordinator for the Nissan Leaf Canada integration.
 
-Read-only by design: api.py implements cached-data queries only,
-so no climate/lock/horn/charge command can be sent.
-Only cached cloud data is polled; the vehicle is never woken.
+Read-only by design: no climate/lock/horn/charge command exists.
+Cached cloud data is polled on an interval; waking the car for fresh
+battery status is rate-limited (daily by default), except for the
+manual Refresh button, which bypasses that limit with a debounce.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -30,7 +32,10 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_WAKE_INTERVAL_HOURS,
     DOMAIN,
+    MANUAL_REFRESH_DEBOUNCE_MINUTES,
+    MANUAL_WAKE_SETTLE_SECONDS,
 )
+from .util import manual_refresh_allowed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +60,13 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
         self.vin: str = entry.data[CONF_VIN]
         self._client: Any = None
         self._vehicle: Any = None
+        self._fetch_lock = asyncio.Lock()
+        self._last_manual_refresh_at: datetime | None = None
+        # Visible manual-refresh feedback for the button/entities.
+        self.manual_refreshing = False
+        self.last_manual_refresh_completed_at: datetime | None = None
+        self.last_manual_refresh_ok: bool | None = None
+        self._manual_task: asyncio.Task | None = None
 
     def _make_client(self) -> Any:
         from .api import NissanCanadaClient, Tokens
@@ -93,7 +105,71 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             self.entry.data[CONF_EMAIL], self.entry.data[CONF_PASSWORD]
         )
 
-    async def _async_update_data(self) -> LeafData:
+    def start_manual_refresh(self) -> bool:
+        """Start a manual refresh in the background (Refresh button).
+
+        Bypasses the wake-interval rate limit, including wake interval
+        0 = never. Debounced to one attempt per
+        MANUAL_REFRESH_DEBOUNCE_MINUTES; extra presses are ignored.
+        Returns immediately so the button press registers in the UI;
+        progress is visible on the Refreshing binary sensor and the
+        Last manual refresh timestamp. The Nissan wake/Janus fetch
+        itself typically takes tens of seconds.
+        """
+        now = datetime.now(timezone.utc)
+        debounce = timedelta(minutes=MANUAL_REFRESH_DEBOUNCE_MINUTES)
+        if not manual_refresh_allowed(self._last_manual_refresh_at, now, debounce):
+            _LOGGER.info(
+                "Manual refresh ignored: last attempt under %s min ago",
+                MANUAL_REFRESH_DEBOUNCE_MINUTES,
+            )
+            return False
+        # Stamp before fetching so presses during the (slow) fetch and
+        # after a failure are debounced too.
+        self._last_manual_refresh_at = now
+        self.manual_refreshing = True
+        self.async_update_listeners()
+        self._manual_task = self.hass.async_create_task(
+            self._async_run_manual_refresh()
+        )
+        return True
+
+    async def _async_run_manual_refresh(self) -> bool:
+        try:
+            data = await self._async_update_data(force=True)
+        except (UpdateFailed, ConfigEntryAuthFailed) as err:
+            _LOGGER.warning("Manual refresh failed: %s", err)
+            self.last_manual_refresh_ok = False
+            return False
+        else:
+            self.async_set_updated_data(data)
+            self.last_manual_refresh_ok = True
+            _LOGGER.info("Manual refresh complete")
+            return True
+        finally:
+            self.manual_refreshing = False
+            self.last_manual_refresh_completed_at = datetime.now(timezone.utc)
+            self.async_update_listeners()
+
+    async def async_manual_refresh(self) -> bool:
+        """Start a manual refresh and wait for it (for callers/tests)."""
+        if not self.start_manual_refresh():
+            return False
+        assert self._manual_task is not None
+        return await self._manual_task
+
+    def async_cancel_manual_refresh(self) -> None:
+        """Cancel a running manual refresh (config entry unload)."""
+        if self._manual_task is not None and not self._manual_task.done():
+            self._manual_task.cancel()
+
+    async def _async_update_data(self, force: bool = False) -> LeafData:
+        # Serialize scheduled polls and manual refreshes so a press
+        # cannot race a poll into duplicate Janus/wake requests.
+        async with self._fetch_lock:
+            return await self._async_update_data_locked(force)
+
+    async def _async_update_data_locked(self, force: bool) -> LeafData:
         from .api import AuthenticationError, NissanError
 
         if self._client is None:
@@ -107,21 +183,50 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
                     raise UpdateFailed(f"MyNISSAN sign-in error: {err}") from err
 
         try:
-            return await self._async_fetch()
+            return await self._async_fetch(force=force)
         except AuthenticationError:
             # Saved tokens may have expired/revoked: one re-auth, one retry.
             _LOGGER.debug("Nissan tokens rejected, re-authenticating once")
             try:
                 await self._async_authenticate()
-                return await self._async_fetch()
+                return await self._async_fetch(force=force)
             except AuthenticationError as err:
                 raise ConfigEntryAuthFailed("MyNISSAN sign-in failed") from err
             except NissanError as err:
-                raise UpdateFailed(f"MyNISSAN error: {err}") from err
+                return self._cached_fallback_or_raise(err)
         except NissanError as err:
-            raise UpdateFailed(f"MyNISSAN error: {err}") from err
+            return self._cached_fallback_or_raise(err)
 
-    async def _async_fetch(self) -> LeafData:
+    def _cached_fallback_or_raise(self, err: Exception) -> LeafData:
+        """Serve persisted Janus battery when Nissan is unreachable.
+
+        A network outage should not blank every entity: the last Janus
+        result is already persisted in the config entry. Only raise
+        UpdateFailed when there is no cached battery to show.
+        """
+        from .api import Vehicle, VehicleStatus, battery_from_dict
+
+        cached_raw = self.entry.data.get(CONF_JANUS_BATTERY)
+        cached = battery_from_dict(cached_raw) if isinstance(cached_raw, dict) else None
+        if cached is None or cached.level is None:
+            raise UpdateFailed(f"MyNISSAN error: {err}") from err
+        _LOGGER.warning(
+            "MyNISSAN unreachable (%s); serving persisted battery data", err
+        )
+        vehicle = self._vehicle or Vehicle(
+            vin=self.vin, year=None, model=None, nickname=self.entry.title
+        )
+        status = VehicleStatus(
+            battery=cached,
+            doors=None,
+            odometer_value=None,
+            odometer_unit=None,
+            odometer_recorded_at=None,
+            warning_messages=(),
+        )
+        return LeafData(vehicle=vehicle, status=status, location=None)
+
+    async def _async_fetch(self, force: bool = False) -> LeafData:
         from .api import NissanError
 
         if self._vehicle is None:
@@ -137,7 +242,15 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
         status = await self._client.async_get_vehicle_status(self.vin)
         if status.battery is None or status.battery.level is None:
             # 2018-2025 LEAF: no battery in CCS GraphQL; Janus has it.
-            status = await self._async_merge_janus_battery(status)
+            status = await self._async_merge_janus_battery(status, force=force)
+        elif force:
+            # GraphQL vehicle: wake now, give the car a moment to
+            # report, then re-poll cached status once.
+            await self._async_wake_now()
+            await asyncio.sleep(MANUAL_WAKE_SETTLE_SECONDS)
+            status = await self._client.async_get_vehicle_status(self.vin)
+            if status.battery is None or status.battery.level is None:
+                status = await self._async_merge_janus_battery(status, force=True)
         else:
             await self._async_maybe_wake()
 
@@ -152,7 +265,9 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
         return LeafData(vehicle=self._vehicle, status=status, location=location)
 
 
-    async def _async_merge_janus_battery(self, status: Any) -> Any:
+    async def _async_merge_janus_battery(
+        self, status: Any, force: bool = False
+    ) -> Any:
         """Fill battery from Janus, rate-limited to the wake interval.
 
         The Janus charging-status request appears to wake the car, so
@@ -169,7 +284,8 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
         hours = self.entry.options.get(
             CONF_WAKE_INTERVAL_HOURS, DEFAULT_WAKE_INTERVAL_HOURS
         )
-        due = bool(hours)
+        # Manual refresh bypasses the rate limit, even wake = never.
+        due = force or bool(hours)
         if due:
             last_raw = self.entry.data.get(CONF_LAST_JANUS_AT)
             if last_raw:
@@ -185,8 +301,14 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             try:
                 battery = await self._client.async_get_janus_battery_status(self.vin)
             except Exception as err:  # Janus is best-effort; GraphQL data stands
+                if force:
+                    raise UpdateFailed(
+                        f"Manual refresh Janus fetch failed: {err}"
+                    ) from err
                 _LOGGER.warning("Janus battery fetch failed: %s", err)
                 battery = None
+            if force and (battery is None or battery.level is None):
+                raise UpdateFailed("Manual refresh returned no battery data")
             if battery is not None and battery.level is not None:
                 cached = battery
                 data = {
@@ -216,10 +338,16 @@ class NissanLeafCoordinator(DataUpdateCoordinator[LeafData]):
             if last is not None and now - last < timedelta(hours=float(hours)):
                 return
         try:
-            ok = await self._client.async_refresh_battery_status(self.vin)
+            await self._async_wake_now()
         except Exception as err:  # wake is best-effort; cached poll continues
             _LOGGER.debug("Battery refresh wake failed: %s", err)
-            return
+
+    async def _async_wake_now(self) -> None:
+        """Wake the car now and stamp it so the poller does not re-wake."""
+        ok = await self._client.async_refresh_battery_status(self.vin)
         _LOGGER.debug("Battery refresh wake sent (success=%s)", ok)
-        data = {**self.entry.data, CONF_LAST_WAKE_AT: now.isoformat()}
+        data = {
+            **self.entry.data,
+            CONF_LAST_WAKE_AT: datetime.now(timezone.utc).isoformat(),
+        }
         self.hass.config_entries.async_update_entry(self.entry, data=data)

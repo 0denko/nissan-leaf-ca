@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 MILES_TO_KM = 1.609344
+
+
+def manual_refresh_allowed(
+    last: datetime | None, now: datetime, debounce: timedelta
+) -> bool:
+    """Return True if a manual refresh may run now (debounce elapsed)."""
+    return last is None or now - last >= debounce
 
 
 def to_km(value: float | int | None, unit: str | None) -> float | None:

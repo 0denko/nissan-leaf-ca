@@ -14,8 +14,8 @@ CONF_LAST_WAKE_AT = "last_wake_at"
 CONF_LAST_JANUS_AT = "last_janus_at"
 CONF_JANUS_BATTERY = "janus_battery"
 
-# Cached cloud data only; this integration never wakes the vehicle.
-# 30 min keeps the charge state reasonably fresh without hammering Nissan.
+# Cached cloud data poll. 30 min keeps the charge state reasonably
+# fresh without hammering Nissan; waking is rate-limited separately.
 DEFAULT_SCAN_INTERVAL = timedelta(minutes=30)
 MIN_SCAN_INTERVAL_MINUTES = 5
 MAX_SCAN_INTERVAL_MINUTES = 24 * 60
@@ -26,4 +26,12 @@ DEFAULT_WAKE_INTERVAL_HOURS = 24
 MIN_WAKE_INTERVAL_HOURS = 0
 MAX_WAKE_INTERVAL_HOURS = 24 * 7
 
-PLATFORMS = ["sensor", "binary_sensor", "device_tracker"]
+# Manual Refresh button: bypasses the wake interval above (even 0 =
+# never), but presses are debounced to at most one wake per this many
+# minutes so repeated taps cannot drain the 12V battery.
+MANUAL_REFRESH_DEBOUNCE_MINUTES = 5
+# GraphQL vehicles: seconds to wait after a manual wake before
+# re-polling cached status once for the fresh reading.
+MANUAL_WAKE_SETTLE_SECONDS = 20
+
+PLATFORMS = ["sensor", "binary_sensor", "device_tracker", "button"]

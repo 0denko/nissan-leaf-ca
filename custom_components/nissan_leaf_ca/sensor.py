@@ -113,7 +113,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: NissanLeafCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(LeafSensor(coordinator, desc) for desc in SENSORS)
+    async_add_entities(
+        [LeafSensor(coordinator, desc) for desc in SENSORS]
+        + [LeafLastManualRefreshSensor(coordinator)]
+    )
 
 
 class LeafSensor(NissanLeafEntity, SensorEntity):
@@ -139,3 +142,33 @@ class LeafSensor(NissanLeafEntity, SensorEntity):
             messages = self.coordinator.data.status.warning_messages
             return {"messages": list(messages)} if messages else None
         return None
+
+
+class LeafLastManualRefreshSensor(NissanLeafEntity, SensorEntity):
+    """When the Refresh button last finished, and whether it worked."""
+
+    _attr_name = "Last manual refresh"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:refresh"
+
+    def __init__(self, coordinator: NissanLeafCoordinator) -> None:
+        super().__init__(coordinator, "last_manual_refresh")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.last_manual_refresh_completed_at
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "refreshing": self.coordinator.manual_refreshing,
+            "last_result": (
+                None
+                if self.coordinator.last_manual_refresh_ok is None
+                else "ok" if self.coordinator.last_manual_refresh_ok else "failed"
+            ),
+        }

@@ -5,6 +5,8 @@ targeting HA Core 2024.4). Read-only: it polls cached Nissan cloud data and
 no climate/lock/horn/charge commands. A rate-limited wake poller
 (`refreshBatteryStatus`, the portal refresh) asks the car to report fresh
 status **once per day by default**; set wake interval to 0 in options to disable.
+The **Refresh button** on the device wakes the car on demand, bypassing
+that limit, debounced to one attempt per 5 minutes.
 
 Requires an active NissanConnect Services subscription on the vehicle;
 without it Nissan stops serving remote data.
@@ -34,6 +36,14 @@ Per vehicle (device = the car):
   by Nissan for 2018-2025 LEAF and would otherwise sit at Unknown
 - `binary_sensor.<car>_charger_connection` (diagnostic contact sensor for
   Matter/Google Home bridges: Closed = plugged in, Open = unplugged)
+- `button.<car>_refresh` — wake the car now and fetch fresh battery
+  status, bypassing the wake interval (even 0 = never). Presses are
+  debounced to one attempt per 5 minutes, and the fetch can take tens
+  of seconds while the car reports. Waking uses the 12V battery, so
+  do not automate it aggressively.
+- `binary_sensor.<car>_refreshing` — on while a manual refresh runs.
+- `sensor.<car>_last_manual_refresh` — when the last manual refresh
+  finished, with a `last_result` attribute (ok/failed).
 - `device_tracker.<car>_location` — last-reported GPS from Nissan cloud
   (can lag after parking; needs a package that includes location).
   Keep location out of Google Home/Matterbridge.

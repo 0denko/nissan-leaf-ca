@@ -8,7 +8,9 @@ sys.path.insert(
     0, str(Path(__file__).parent.parent / "custom_components" / "nissan_leaf_ca")
 )
 
-from util import any_door_open, to_km  # noqa: E402
+from datetime import datetime, timedelta, timezone
+
+from util import any_door_open, manual_refresh_allowed, to_km  # noqa: E402
 
 
 def test_to_km():
@@ -40,3 +42,12 @@ def test_any_door_open():
         is_trunk_open=None, is_hood_open=None,
     )
     assert any_door_open(unknown) is None
+
+
+def test_manual_refresh_allowed():
+    now = datetime(2026, 12, 23, 23, 15, tzinfo=timezone.utc)
+    debounce = timedelta(minutes=5)
+    assert manual_refresh_allowed(None, now, debounce)
+    assert not manual_refresh_allowed(now - timedelta(minutes=4), now, debounce)
+    assert manual_refresh_allowed(now - timedelta(minutes=5), now, debounce)
+    assert manual_refresh_allowed(now - timedelta(hours=1), now, debounce)

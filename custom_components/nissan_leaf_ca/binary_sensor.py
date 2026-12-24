@@ -88,7 +88,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: NissanLeafCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(LeafBinarySensor(coordinator, desc) for desc in BINARY_SENSORS)
+    async_add_entities(
+        [LeafBinarySensor(coordinator, desc) for desc in BINARY_SENSORS]
+        + [LeafRefreshingBinarySensor(coordinator)]
+    )
 
 
 class LeafBinarySensor(NissanLeafEntity, BinarySensorEntity):
@@ -105,3 +108,22 @@ class LeafBinarySensor(NissanLeafEntity, BinarySensorEntity):
         if self.coordinator.data is None:
             return None
         return self.entity_description.value_fn(self.coordinator.data)
+
+
+class LeafRefreshingBinarySensor(NissanLeafEntity, BinarySensorEntity):
+    """On while a manual Refresh fetch is running."""
+
+    _attr_name = "Refreshing"
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_icon = "mdi:refresh"
+
+    def __init__(self, coordinator: NissanLeafCoordinator) -> None:
+        super().__init__(coordinator, "refreshing")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.manual_refreshing
